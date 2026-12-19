@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Rewrites the lesson index at the end of README.md (everything after the
+# "## Lessons" heading), and the lesson and challenge counts in its first
+# paragraph, from the lesson files and quizzes. Run it after adding a lesson.
+
+if ((BASH_VERSINFO[0] < 4)); then
+    . "$(dirname "$0")/../lib/find_bash.sh"
+    shell=$(find_bash) || exit 1
+    exec "$shell" "$0" "$@"
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root" || exit 1
+readme=README.md
+
+# Escapes characters that Markdown would otherwise treat as formatting.
+md() {
+    local text=$1
+    text=${text//\\/\\\\}
+    text=${text//_/\\_}
+    text=${text//\*/\\*}
+    text=${text//</\\<}
+    text=${text//>/\\>}
+    printf '%s' "$text"
+}
+
+# GitHub's anchor for a heading. A heading that repeats an earlier one gets
+# -1, -2... added, so count the headings already in the fixed part.
+slug() {
+    local text=${1,,}
+    text=${text//[^a-z0-9 -]/}
+    printf '%s' "${text// /-}"
+}
+declare -A seen
+while IFS= read -r heading; do
+    s=$(slug "$heading")
+    seen[$s]=$((${seen[$s]:--1} + 1))
+done < <(sed '/^## Lessons$/,$d' "$readme" | sed -n 's/^#\{1,6\} //p')
+anchor() {
+    local s
+    s=$(slug "$1")
+    if [[ -n ${seen[$s]} ]]; then
+        printf '%s-%s' "$s" "$((seen[$s] + 1))"
+    else
+        printf '%s' "$s"
+    fi
+}
+
+sections=() titles=() ranges=()
+for dir in [0-9][0-9]_*/; do
+    dir=${dir%/}
+    answers=$(ls "$dir"/quiz_answers.* 2>/dev/null | head -n 1)
+    title=$(sed -n '1s/^# Worked answers for quiz [0-9]*: //p' "$answers")
+    lessons=("$dir"/[0-9][0-9][0-9]_*)
+    first=$(basename "${lessons[0]}") last=$(basename "${lessons[-1]}")
+    sections+=("$dir") titles+=("$title") ranges+=("${first%%_*}-${last%%_*}")
+done
+
+total_lessons=0 total_challenges=0
+index=$(
+    echo "## Lessons"
+    echo
+    for i in "${!sections[@]}"; do
+        echo "- [${titles[i]}](#$(anchor "${titles[i]}")) (${ranges[i]})"
+    done
+    for i in "${!sections[@]}"; do
+        dir=${sections[i]}
+        echo
+        echo "### ${titles[i]}"
+        echo
+        for path in "$dir"/[0-9][0-9][0-9]_*; do
+            file=$(basename "$path")
+            number=${file%%_*}
+            title=$(sed -n "2s/^# $number: //p" "$path")
+            echo "- [$number]($path) $(md "$title")"
+        done
+        quiz=$(ls "$dir"/quiz.sh "$dir"/quiz.zsh 2>/dev/null | head -n 1)
+        answers=$(ls "$dir"/quiz_answers.sh "$dir"/quiz_answers.zsh 2>/dev/null | head -n 1)
+        count=$(grep -cE '^test_c[0-9]{2}_' "$dir/quiz_tests.sh")
+        echo
+        echo "**Quiz $((10#${dir%%_*})):** [$count challenges]($quiz) ([answers]($answers))"
+    done
+)
+
+for dir in "${sections[@]}"; do
+    lessons=("$dir"/[0-9][0-9][0-9]_*)
+    ((total_lessons += ${#lessons[@]}))
+    ((total_challenges += $(grep -cE '^test_c[0-9]{2}_' "$dir/quiz_tests.sh")))
+done
+
+{
+    sed '/^## Lessons$/,$d' "$readme" |
+        sed -E "s/^[0-9]+ tiny shell scripts/$total_lessons tiny shell scripts/; s/, [0-9]+ challenges in all/, $total_challenges challenges in all/"
+    printf '%s\n' "$index"
+} >"$readme.new" && mv "$readme.new" "$readme"
+echo "README.md: $total_lessons lessons, $total_challenges challenges"

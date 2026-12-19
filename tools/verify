@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Checks the course. With no arguments it checks everything; otherwise only
+# the given section numbers: tools/verify 3 4
+#
+# For each section it checks that:
+#   - every file passes a syntax check (bash -n, or zsh -n);
+#   - every lesson starts with "# NNN: Title" and has a "# Run: ./run N" line;
+#   - every lesson runs and exits 0, and writes nothing into the repository;
+#   - the worked answers solve every challenge in the quiz;
+#   - quiz.sh is what tools/make_quiz makes from the answers, untouched;
+#   - the untouched quiz lists every challenge as todo.
+#
+# A lesson can tune how it is run with lines like these near the top:
+#   # verify: args Ada 3        arguments to pass (split on spaces; no quoting)
+#   # verify: stdin a\nb        text for stdin (printf %b escapes)
+#   # verify: fails             it is meant to exit with an error
+#   # verify: skip              do not run it (interactive, for example)
+
+if ((BASH_VERSINFO[0] < 4)); then
+    . "$(dirname "$0")/../lib/find_bash.sh"
+    shell=$(find_bash) || exit 1
+    exec "$shell" "$0" "$@"
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root" || exit 1
+problems=0
+problem() {
+    printf '  PROBLEM %s\n' "$*"
+    ((problems++))
+}
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXX") || exit 1
+trap 'rm -rf "$work"' EXIT
+
+# run_limited <seconds> <command...>: runs with a time limit; status 124 on timeout.
+run_limited() {
+    local limit=$1 pid watchdog status
+    shift
+    "$@" &
+    pid=$!
+    (sleep "$limit" && kill -KILL "$pid" 2>/dev/null && : >"$work/timed_out") >/dev/null 2>&1 &
+    watchdog=$!
+    wait "$pid"
+    status=$?
+    kill "$watchdog" 2>/dev/null
+    wait "$watchdog" 2>/dev/null
+    if [[ -e $work/timed_out ]]; then
+        rm -f "$work/timed_out"
+        return 124
+    fi
+    return "$status"
+}
+
+check_lesson() {
+    local path=$1 file number title shell args stdin mode expected_run
+    file=$(basename "$path")
+    number=${file%%_*}
+
+    title=$(sed -n '2p' "$path")
+    [[ $title == "# $number: "* ]] || problem "$path: line 2 should be '# $number: <title>'"
+    expected_run="# Run: ./run $((10#$number))"
+    grep -q "^$expected_run" "$path" || problem "$path: missing '$expected_run'"
+
+    case $path in
+        *.zsh) shell=zsh ;;
+        *) shell="$BASH -O extglob" ;;
+    esac
+    $shell -n "$path" 2>"$work/err" || { problem "$path: syntax error: $(<"$work/err")"; return; }
+
+    grep -q '^# verify: skip' "$path" && return
+    args=$(sed -n 's/^# verify: args //p' "$path" | head -n 1)
+    stdin=$(sed -n 's/^# verify: stdin //p' "$path" | head -n 1)
+    mode=ok
+    grep -q '^# verify: fails' "$path" && mode=fails
+
+    mkdir -p "$work/cwd" && rm -rf "${work:?}/cwd/"* "$work/cwd/".[!.]* 2>/dev/null
+    local status
+    # shellcheck disable=SC2086
+    (cd "$work/cwd" && printf '%b' "$stdin" | run_limited 10 "$root/run" "$((10#$number))" $args) \
+        >"$work/out" 2>&1
+    status=$?
+    if ((status == 124)); then
+        problem "$path: took longer than 10 seconds"
+    elif [[ $mode == ok ]] && ((status != 0)); then
+        problem "$path: exited with status $status"
+        sed 's/^/          /' "$work/out" | tail -n 8
+    elif [[ $mode == fails ]] && ((status == 0)); then
+        problem "$path: marked 'verify: fails' but exited with status 0"
+    fi
+}
+
+check_section() {
+    local dir=$1 number=${1%%_*} path quiz_out
+    printf '%s\n' "$dir"
+
+    for path in "$dir"/[0-9][0-9][0-9]_*; do
+        [[ -e $path ]] || continue
+        if [[ -d $path ]]; then
+            problem "$path: lessons should be single files"
+            continue
+        fi
+        check_lesson "$path"
+    done
+
+    for path in "$dir"/quiz*.sh "$dir"/quiz*.zsh; do
+        [[ -e $path ]] || continue
+        case $path in
+            *.zsh) zsh -n "$path" 2>"$work/err" ;;
+            *) "$BASH" -O extglob -n "$path" 2>"$work/err" ;;
+        esac || problem "$path: syntax error: $(<"$work/err")"
+    done
+
+    if [[ ! -f $dir/quiz_tests.sh ]]; then
+        problem "$dir: no quiz_tests.sh"
+        return
+    fi
+    local quiz_file
+    quiz_file=$(ls "$dir"/quiz.sh "$dir"/quiz.zsh 2>/dev/null | head -n 1)
+    if MAKE_QUIZ_OUT=$work/quiz_fresh tools/make_quiz "$number" >/dev/null 2>&1; then
+        cmp -s "$work/quiz_fresh" "$quiz_file" ||
+            problem "$dir: ${quiz_file##*/} is out of date: run tools/make_quiz $((10#$number))"
+    else
+        problem "$dir: tools/make_quiz $((10#$number)) failed"
+    fi
+    if ! quiz_out=$(./quiz --answers "$number" 2>&1); then
+        problem "$dir: the worked answers do not solve every challenge"
+        grep -A8 'FAILED' <<<"$quiz_out" | sed 's/^/          /'
+    fi
+    quiz_out=$(./quiz "$number" 2>&1)
+    if grep -qE '^  (ok|FAILED) ' <<<"$quiz_out"; then
+        problem "$dir: the untouched quiz should list every challenge as todo"
+        grep -E '^  (ok|FAILED) ' <<<"$quiz_out" | sed 's/^/          /'
+    fi
+    local count
+    count=$(grep -c '^  todo ' <<<"$quiz_out")
+    printf '          %s lessons, %s challenges\n' \
+        "$(find "$dir" -maxdepth 1 -name '[0-9][0-9][0-9]_*' | wc -l | tr -d ' ')" "$count"
+}
+
+stamp=$work/stamp
+: >"$stamp"
+sleep 1 # so files written during the run are strictly newer than the stamp
+
+sections=()
+if (($# == 0)); then
+    for dir in [0-9][0-9]_*/; do sections+=("${dir%/}"); done
+else
+    for n in "$@"; do
+        dir=$(printf '%02d' "$((10#$n))")
+        for match in "$dir"_*/; do sections+=("${match%/}"); done
+    done
+fi
+
+for dir in "${sections[@]}"; do
+    [[ -d $dir ]] || { problem "no section $dir"; continue; }
+    check_section "$dir"
+done
+
+if (($# == 0)); then
+    written=$(find "$root" -path "$root/.git" -prune -o -type f -newer "$stamp" -print)
+else
+    written=$(find "${sections[@]}" -type f -newer "$stamp" -print 2>/dev/null)
+fi
+if [[ -n $written ]]; then
+    problem "lessons or quizzes wrote into the repository:"
+    printf '          %s\n' $written
+fi
+
+if ((problems)); then
+    printf '\n%d problem(s)\n' "$problems"
+    exit 1
+fi
+printf '\nall good\n'

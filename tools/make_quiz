@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Writes a section's quiz.sh (or quiz.zsh) from its quiz_answers file:
+#   tools/make_quiz 5
+# Run it after changing the answers. It overwrites quiz.sh, so do not use it
+# on a quiz you have started solving.
+#
+# The answers file must be laid out like this:
+#
+#   # Worked answers for quiz 5: Conditionals          <- line 1, the title
+#   #
+#   # There is often more than one good answer. ...    <- line 3
+#   #                                                   <- optional: lines 4 on,
+#   # Notes for the learner, copied into quiz.sh.          up to the first blank
+#                                                           line, are copied
+#   # 1. What to do. (Lesson 037)
+#   name() {
+#       the answer         <- every line up to the closing } becomes `todo`
+#   }
+#
+# Code between `# --- given ---` and `# --- end given ---` (helpers the
+# challenges use) is copied as it is. Write each challenge as a multi-line
+# function, with the closing } alone at the start of its line.
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+(($# == 1)) || { echo "usage: tools/make_quiz <section number>" >&2; exit 2; }
+number=$(printf '%02d' "$((10#$1))")
+dir=$(ls -d "$root/$number"_*/ 2>/dev/null | head -n 1)
+dir=${dir%/}
+[[ -n $dir ]] || { echo "no section $number" >&2; exit 2; }
+
+answers=$(ls "$dir"/quiz_answers.sh "$dir"/quiz_answers.zsh 2>/dev/null | head -n 1)
+[[ -n $answers ]] || { echo "no quiz_answers file in $dir" >&2; exit 2; }
+quiz=${MAKE_QUIZ_OUT:-$dir/quiz.${answers##*.}}  # MAKE_QUIZ_OUT: used by tools/verify
+
+title=$(sed -n '1s/^# Worked answers for quiz [0-9]*: //p' "$answers")
+[[ -n $title ]] || { echo "$answers: line 1 should be '# Worked answers for quiz N: Title'" >&2; exit 1; }
+
+lessons=()
+for path in "$dir"/[0-9][0-9][0-9]_*; do
+    [[ -e $path ]] && lessons+=("$(basename "$path")")
+done
+first=${lessons[0]%%_*}
+last=${lessons[-1]%%_*}
+n=$((10#$number))
+
+{
+    echo "# Quiz $n: $title (lessons $first-$last)"
+    echo "#"
+    echo "# Each challenge is a function. Replace each \`todo\` with your own code,"
+    echo "# then run: ./quiz $n"
+    echo "# Check just one challenge, such as number 3: ./quiz $n 3"
+    echo "# Worked answers: $(basename "$answers"), next to this file"
+    awk 'NR >= 4 && /^#/ { print; next } NR >= 4 { exit }' "$answers"
+    echo
+    awk '
+        BEGIN { header = 1 }
+        header { if ($0 == "") header = 0; next }
+        /^# --- given ---$/ { given = 1 }
+        given { print; if ($0 ~ /^# --- end given ---$/) given = 0; next }
+        inbody { if ($0 ~ /^}/) { print "    todo"; print; inbody = 0 } ; next }
+        /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{ *$/ { print; inbody = 1; next }
+        { print }
+    ' "$answers"
+} >"$quiz"
+[[ -n ${MAKE_QUIZ_OUT:-} ]] || echo "wrote $quiz"

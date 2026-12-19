@@ -1,0 +1,51 @@
+{
+    // Run or debug the lesson that is open in the editor: open a file, pick a
+    // configuration in the Run and Debug view, and press F5.
+    // Needs the Bash Debug extension (rogalmic.bash-debug), which needs bash 4
+    // or newer: on macOS, `brew install bash`, and set "pathBash" below if it
+    // is not found. Works the same in VS Code and Cursor.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Lesson: current file",
+            "type": "bashdb",
+            "request": "launch",
+            "program": "${file}",
+            "args": [],
+            "cwd": "${workspaceFolder}"
+        },
+        {
+            // For lessons that read arguments, such as 185: asks for them first.
+            "name": "Lesson: current file, with arguments",
+            "type": "bashdb",
+            "request": "launch",
+            "program": "${file}",
+            "args": ["${input:lessonArgs}"],
+            "cwd": "${workspaceFolder}"
+        },
+        {
+            // Open a quiz.sh. Checks every challenge in it, or only the one
+            // whose number you type.
+            "name": "Quiz: current file",
+            "type": "bashdb",
+            "request": "launch",
+            "program": "${workspaceFolder}/lib/quiz_harness.sh",
+            "args": ["${fileDirname}", "${file}", "${input:quizChallenge}"],
+            "cwd": "${workspaceFolder}"
+        }
+    ],
+    "inputs": [
+        {
+            "id": "lessonArgs",
+            "type": "promptString",
+            "description": "An argument for the lesson (for several, run it with ./run instead)",
+            "default": ""
+        },
+        {
+            "id": "quizChallenge",
+            "type": "promptString",
+            "description": "Only check this challenge number, such as 03. Leave empty to check them all.",
+            "default": ""
+        }
+    ]
+}
